@@ -112,10 +112,13 @@ def build_silver(bronze: pd.DataFrame):
 def detect_weekly_anomalies(quantity: pd.Series) -> pd.DataFrame:
     """Робастний z-score: відхилення від ковзної медіани, поділене на MAD.
     z < -поріг — тижні, коли склад закритий (лише прапорець);
-    z > +поріг — разові гуртові піки, обрізаються до медіана + поріг·MAD у quantity_clean."""
+    z > +поріг — разові гуртові піки, обрізаються до медіана + поріг·MAD у quantity_clean.
+
+    MAD рахуємо лише по тижнях до SPIKE_FREE_FROM (до будь-якого тестового фолду),
+    щоб масштаб аномалій не залежав від тестового періоду."""
     rolling_median = quantity.rolling(cfg.ANOMALY_WINDOW, center=True, min_periods=5).median()
     deviation = quantity - rolling_median
-    mad = deviation.abs().median() * 1.4826
+    mad = deviation[quantity.index < cfg.SPIKE_FREE_FROM].abs().median() * 1.4826
     robust_z = deviation / mad
 
     out = pd.DataFrame(index=quantity.index)
@@ -143,7 +146,9 @@ def build_gold(silver: pd.DataFrame) -> dict:
                       .reindex(gold_weekly.index)
                       .fillna(0))
 
-    # --- довідник товарів: найчастіший опис, медіанна ціна, обсяг, ABC-клас
+    # --- довідник товарів: найчастіший опис, медіанна ціна, обсяг, ABC-клас.
+    # abc_class і zero_weeks_share пораховані по всій історії — це опис для EDA, а НЕ ознаки моделей:
+    # моделі рахують аналоги лише з train кожного фолду (src/ml_features.py).
     dim_product = silver.groupby("StockCode").agg(
         description=("Description", lambda s: s.mode().iat[0] if s.notna().any() else ""),
         median_price=("Price", "median"),
