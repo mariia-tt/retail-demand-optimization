@@ -234,6 +234,8 @@ def policy_sensitivity(table: pd.DataFrame, styles: dict, value_labels: dict):
         ax.annotate(label, (x[-1], y[-1]), textcoords="offset points", xytext=(12, 0), va="center",
                     fontsize=9, color=TEXT)
     ax.set_xlim(x.min() - 0.03, x.max() + 0.33)
+    values = table[list(styles)].values.astype(float)
+    ax.set_ylim(np.nanmin(values) - 5, max(np.nanmax(values), 0) + 5)
     ax.set_xlabel("p / (p + h) — наскільки дефіцит дорожчий за залишок", color=TEXT_2)
     ax.set_ylabel("фактичні витрати vs прогноз MA(8), %", color=TEXT_2)
     ax.set_title("Чутливість до вартості залишку: сума фактичних витрат за 10 фолдів", fontsize=11)
