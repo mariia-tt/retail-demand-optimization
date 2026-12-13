@@ -339,3 +339,24 @@ def inventory_trace(traces: dict, demand: pd.Series, sku_idx: int, title: str):
     ax.set_title(title + "  (× — тиждень з дефіцитом)", fontsize=11)
     ax.legend(frameon=False, fontsize=9, loc="upper left")
     plt.show()
+
+
+def milp_fixed_cost(results: pd.DataFrame, policies: list, k_col: str = "K, £"):
+    """Витрати і кількість замовлень політик залежно від фіксованої вартості замовлення (реальна історія)."""
+    colors = dict(zip(policies, [ORANGE, BLUE, AQUA]))
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4))
+    for metric, ax, scale, unit in [("витрати, £", axes[0], 1e3, "£ тис. за сезон"), ("замовлень", axes[1], 1, "замовлень за сезон")]:
+        table = results.pivot_table(index=k_col, columns="політика", values=metric)[policies]
+        x = table.index.values
+        for p in policies:
+            y = table[p].values / scale
+            ax.plot(x, y, color=colors[p], lw=2, marker="o", markersize=8, markeredgecolor="white", markeredgewidth=2)
+            ax.annotate(p, (x[-1], y[-1]), textcoords="offset points", xytext=(10, 0), va="center", fontsize=8, color=TEXT)
+        ax.set_xlim(x.min() - 5, x.max() + 75)
+        ax.set_xlabel("фіксована вартість одного замовлення K, £", color=TEXT_2)
+        ax.set_ylabel(unit, color=TEXT_2)
+        ax.set_ylim(0, None)
+    axes[0].set_title("Фактичні витрати (з фіксованими)", fontsize=11)
+    axes[1].set_title("Скільки разів замовляли", fontsize=11)
+    plt.tight_layout()
+    plt.show()

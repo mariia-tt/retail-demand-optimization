@@ -66,6 +66,34 @@ class SimSetup:
         self.holding = cfg.HOLDING_SHARE * cost / cfg.H                       # за тиждень (HOLDING_SHARE — за 4 тижні)
 
 
+@dataclass
+class OrderRules:
+    """Обмеження реального замовлення (етап MILP): фіксована вартість кожного замовлення товару,
+    мінімальна партія і тижневий бюджет закупівлі."""
+    fixed_cost: float                      # £ за кожне ненульове замовлення одного товару
+    moq: np.ndarray                        # мінімальна партія, од. (по товарах)
+    budget: float                          # £ закупівлі на одне тижневе замовлення
+    unit_cost: np.ndarray                  # закупівельна ціна, £/од.
+
+    def apply(self, order: np.ndarray, urgency: np.ndarray) -> np.ndarray:
+        """Правила для політики «поповнити до S» (як зробив би планувальник):
+        дрібне замовлення округлюємо вгору до партії; якщо бюджету не вистачає — замовляємо товари
+        у порядку терміновості (частка нестачі до рівня S), кожен повністю, поки є гроші;
+        останній — частково, якщо залишок бюджету покриває хоча б мінімальну партію."""
+        order = np.where((order > 0) & (order < self.moq), self.moq, order)
+        if (self.unit_cost * order).sum() <= self.budget:
+            return order
+        out, left = np.zeros_like(order), self.budget
+        for i in np.argsort(-urgency):
+            if order[i] <= 0:
+                continue
+            qty = min(order[i], left / self.unit_cost[i])
+            if qty >= self.moq[i]:
+                out[i] = qty
+                left -= qty * self.unit_cost[i]
+        return out
+
+
 def weekly_critical_ratio() -> float:
     """p / (p + h_тиждень): однаковий для всіх товарів, бо p і h пропорційні ціні."""
     p, h = cfg.SHORTAGE_SHARE, cfg.HOLDING_SHARE * cfg.COST_SHARE / cfg.H
@@ -114,15 +142,21 @@ def target_levels(setup: SimSetup, panel: pd.DataFrame, total: pd.Series, window
 
 # =============================================================== один прогін
 def run_policy(setup: SimSetup, demand: np.ndarray, targets: np.ndarray, scenario: Scenario,
-               weeks: pd.DatetimeIndex, trace: bool = False) -> dict:
+               weeks: pd.DatetimeIndex, trace: bool = False, decide=None, rules: OrderRules = None) -> dict:
     """Тиждень за тижнем: надходження -> продаж (нестача = втрачений продаж) -> витрати -> нове замовлення.
-    trace=True — додатково повертає залишок і втрачені продажі по тижнях (тиждень × товар)."""
+    trace=True — додатково повертає залишок і втрачені продажі по тижнях (тиждень × товар).
+
+    targets — рівні S (рядок 0 задає стартовий залишок). decide(j, t, на_складі, надходження_наперед) -> замовлення —
+    довільна політика (напр. MILP з ковзним горизонтом); тоді targets використовується лише для старту.
+    rules — фіксована вартість, мінімальна партія, бюджет: для політики S застосовуються через rules.apply,
+    MILP враховує їх сама."""
     start, n = setup.start, demand.shape[0]
     n_skus = demand.shape[1]
     arrivals = np.zeros((n + cfg.H + scenario.delay_extra + 1, n_skus))
     on_hand = targets[0].copy()                      # стартуємо з повним складом під перший цільовий рівень
     in_transit = np.zeros(n_skus)
-    totals = {"holding": 0.0, "shortage": 0.0, "demand": 0.0, "sales": 0.0, "on_hand": 0.0, "stockout_weeks": 0}
+    totals = {"holding": 0.0, "shortage": 0.0, "demand": 0.0, "sales": 0.0, "on_hand": 0.0, "stockout_weeks": 0,
+              "orders": 0}
     on_hand_log, lost_log = [], []
     for j, t in enumerate(range(start, n)):
         on_hand += arrivals[t]
@@ -143,7 +177,13 @@ def run_policy(setup: SimSetup, demand: np.ndarray, targets: np.ndarray, scenari
 
         if t == n - 1:
             break
-        order = np.maximum(targets[j + 1] - on_hand - in_transit, 0)
+        if decide is not None:
+            order = np.maximum(decide(j + 1, t, on_hand.copy(), arrivals[t + 1:t + 1 + cfg.H].copy()), 0)
+        else:
+            order = np.maximum(targets[j + 1] - on_hand - in_transit, 0)
+            if rules is not None:
+                order = rules.apply(order, urgency=order / np.maximum(targets[j + 1], 1e-9))
+        totals["orders"] += int((order > 1e-6).sum())
         if scenario.capacity is not None:
             room = max(scenario.capacity - on_hand.sum() - in_transit.sum(), 0)
             if order.sum() > room:
@@ -161,6 +201,10 @@ def run_policy(setup: SimSetup, demand: np.ndarray, targets: np.ndarray, scenari
         "середній залишок, од.": totals["on_hand"] / n_weeks,
         "тижнів з дефіцитом, %": totals["stockout_weeks"] / (n_weeks * n_skus) * 100,
     }
+    if rules is not None:
+        fixed = rules.fixed_cost * totals["orders"]
+        kpi = {"витрати, £": kpi["витрати, £"] + fixed, "фіксовані витрати, £": fixed, **{k: v for k, v in kpi.items() if k != "витрати, £"},
+               "замовлень": totals["orders"]}
     if trace:
         kpi["trace"] = {"on_hand": np.array(on_hand_log), "lost": np.array(lost_log), "weeks": weeks[start:n]}
     return kpi
