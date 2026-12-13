@@ -148,3 +148,192 @@ def lp_sensitivity(sensitivity: pd.DataFrame, value_col: str, label_col: str):
     ax.set_title("Чутливість: сумарний виграш ЛП за всі фолди")
     ax.set_ylim(min(values.min(), 0) - 12, max(values.max(), 0) + 12)
     plt.show()
+
+
+# =============================================================== етап 2: складніші моделі, XAI, симуляція
+# Категоріальна палітра (перевірена валідатором: CVD ΔE ≥ 12.6 для всіх пар); сірий — лише нейтральна опора.
+BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+NEUTRAL = "#b5b4ad"
+TEXT, TEXT_2 = "#191919", "#666666"
+
+
+def _clean(ax):
+    ax.grid(axis="y", visible=False)
+    ax.tick_params(colors=TEXT_2, labelsize=9)
+
+
+def model_comparison(tables: dict, metric: str = "WAPE (4 тижні), %", bias: str = "Bias, %"):
+    """Малі мультиплікатори: сегмент -> горизонтальні стовпці моделей; найкраща — синя, підпис = метрика і bias."""
+    fig, axes = plt.subplots(1, len(tables), figsize=(5 * len(tables), 3.6), sharex=False)
+    for ax, (segment, table) in zip(np.atleast_1d(axes), tables.items()):
+        t = table.sort_values(metric, ascending=False)
+        best = t[metric].idxmin()
+        colors = [BLUE if m == best else NEUTRAL for m in t.index]
+        ax.barh(t.index, t[metric], color=colors, height=0.6, edgecolor="white", linewidth=2)
+        for i, (m, row) in enumerate(t.iterrows()):
+            ax.text(row[metric] + 1, i, f"{row[metric]:.0f}%  (bias {row[bias]:+.0f}%)".replace("-", "−"),
+                    va="center", fontsize=8, color=TEXT)
+        ax.set_xlim(0, t[metric].max() * 1.45)
+        ax.set_title(segment, fontsize=11, color=TEXT)
+        ax.set_xlabel(metric, color=TEXT_2)
+        ax.grid(axis="y", visible=False)
+    plt.tight_layout()
+    plt.show()
+
+
+def quantile_calibration(coverages: dict):
+    """Рівень квантиля vs частка фактів нижче нього. Ідеал — діагональ."""
+    colors = [BLUE, ORANGE, AQUA]
+    fig, ax = plt.subplots(figsize=(5.5, 5))
+    ax.plot([0, 1], [0, 1], color=NEUTRAL, lw=1, ls="--")
+    ax.text(0.22, 0.30, "ідеальна калібровка", rotation=45, fontsize=8, color=TEXT_2, ha="left", va="bottom")
+    for (name, cov), color in zip(coverages.items(), colors):
+        ax.plot(cov.index, cov.values, color=color, lw=2, marker="o", markersize=7,
+                markeredgecolor="white", markeredgewidth=2, label=name)
+    ax.set_xlabel("рівень квантиля", color=TEXT_2)
+    ax.set_ylabel("частка фактів ≤ квантиля", color=TEXT_2)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.set_title("Калібровка розподілу попиту (топ-30, сума за 4 тижні)", fontsize=11)
+    ax.legend(frameon=False, loc="upper left", fontsize=9)
+    plt.show()
+
+
+def quantile_fan(qpred: pd.DataFrame, panel: pd.DataFrame, sku: str, title: str, h: int = 4):
+    """Віяло квантилів суми за 4 тижні по фолдах для одного товару + факт."""
+    q = qpred.xs(sku, level="sku").sort_index()
+    dates = panel.index[q.index] - pd.Timedelta(days=6)
+    actual = [panel[sku].iloc[o:o + h].sum() for o in q.index]
+    fig, ax = plt.subplots(figsize=(10, 3.8))
+    ax.fill_between(dates, q[0.05], q[0.95], color=BLUE, alpha=0.15, lw=0, label="5–95%")
+    ax.fill_between(dates, q[0.2], q[0.8], color=BLUE, alpha=0.3, lw=0, label="20–80%")
+    ax.plot(dates, q[0.5], color=BLUE, lw=2, label="медіана")
+    ax.scatter(dates, actual, color=TEXT, s=40, zorder=3, edgecolor="white", linewidth=2, label="факт")
+    ax.set_title(title, fontsize=11)
+    ax.set_ylabel("продажі за 4 тижні, од.", color=TEXT_2)
+    ax.legend(frameon=False, ncol=4, fontsize=9, loc="upper left")
+    plt.show()
+
+
+def policy_sensitivity(table: pd.DataFrame, styles: dict, value_labels: dict):
+    """Лінії «політика vs замовити = прогноз MA(8), %» залежно від p/(p+h); назви — на правих кінцях ліній.
+    value_labels: {політика: зсув підпису значення в пікселях (>0 — над точкою, <0 — під нею)}; решта без підписів."""
+    table = table.sort_index()
+    fig, ax = plt.subplots(figsize=(9, 4.2))
+    ax.axhline(0, color=NEUTRAL, lw=1)
+    x = table.index.values
+    ax.text(x.max() + 0.02, 1.0, "0 = «замовити = прогноз MA(8)»", fontsize=8, color=TEXT_2)
+    for name, color in styles.items():
+        y = table[name].values.astype(float)
+        ax.plot(x, y, color=color, lw=2, marker="o", markersize=8, markeredgecolor="white", markeredgewidth=2)
+        if name in value_labels:
+            for xi, yi in zip(x, y):
+                ax.annotate(f"{yi:+.0f}%".replace("-", "−"), (xi, yi), textcoords="offset points",
+                            xytext=(0, value_labels[name]), ha="center", va="center", fontsize=8, color=TEXT)
+        label = name if name in value_labels else f"{name} ({y.mean():+.0f}%)".replace("-", "−")
+        ax.annotate(label, (x[-1], y[-1]), textcoords="offset points", xytext=(12, 0), va="center",
+                    fontsize=9, color=TEXT)
+    ax.set_xlim(x.min() - 0.03, x.max() + 0.33)
+    ax.set_xlabel("p / (p + h) — наскільки дефіцит дорожчий за залишок", color=TEXT_2)
+    ax.set_ylabel("фактичні витрати vs прогноз MA(8), %", color=TEXT_2)
+    ax.set_title("Чутливість до вартості залишку: сума фактичних витрат за 10 фолдів", fontsize=11)
+    plt.show()
+
+
+def shap_importance(shap: pd.DataFrame, labels: dict, top: int = 12,
+                    xlabel: str = "середній |SHAP|, одиниць за 4 тижні"):
+    """Середній |SHAP| — наскільки кожна ознака в середньому зсуває прогноз."""
+    imp = shap.drop(columns="base").abs().mean().sort_values().tail(top)
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.barh([labels[f] for f in imp.index], imp.values, color=BLUE, height=0.6, edgecolor="white", linewidth=2)
+    ax.set_xlabel(xlabel, color=TEXT_2)
+    ax.set_title("Що рухає прогноз LightGBM", fontsize=11)
+    ax.grid(axis="y", visible=False)
+    plt.show()
+
+
+def shap_dependence(shap: pd.DataFrame, X: pd.DataFrame, feature: str, labels: dict,
+                    ylabel: str = "внесок у прогноз, од. за 4 тижні"):
+    """Значення ознаки vs її внесок у прогноз. Вісь Y обрізано по 1–99 перцентилю (поодинокі гіганти не стискають графік);
+    вісь X — по 99-му перцентилю."""
+    fig, ax = plt.subplots(figsize=(6, 3.8))
+    x, y = X[feature], shap[feature]
+    ax.scatter(x, y, s=10, color=BLUE, alpha=0.35, lw=0)
+    ax.axhline(0, color=NEUTRAL, lw=1)
+    lo, hi = np.nanpercentile(y, [1, 99])
+    pad = (hi - lo) * 0.1
+    ax.set_ylim(lo - pad, hi + pad)
+    ax.set_xlim(np.nanmin(x), np.nanpercentile(x, 99))
+    ax.set_xlabel(labels[feature], color=TEXT_2)
+    ax.set_ylabel(ylabel, color=TEXT_2)
+    ax.set_title(f"Як «{labels[feature]}» змінює прогноз", fontsize=11)
+    plt.show()
+
+
+def shap_waterfall(contrib: pd.Series, base: float, values: pd.Series, labels: dict, title: str, top: int = 7):
+    """Пояснення одного прогнозу в одиницях товару: від середнього рівня до рекомендації.
+    Збільшення — помаранчеві, зменшення — сині (диверг. пара); решта ознак — в «інші»."""
+    order = contrib.abs().sort_values(ascending=False).index
+    shown, rest = order[:top], contrib[order[top:]].sum()
+    steps = [(f"{labels[f]} = {values[f]:.2f}", contrib[f]) for f in shown] + [("інші ознаки", rest)]
+    fig, ax = plt.subplots(figsize=(9, 0.45 * (len(steps) + 2) + 1))
+    level = base
+    ax.barh(0, base, color=NEUTRAL, height=0.6)
+    ax.text(base, 0, f"  {base:,.0f}", va="center", fontsize=8, color=TEXT)
+    for i, (name, v) in enumerate(steps, start=1):
+        ax.barh(i, v, left=level, color=ORANGE if v > 0 else BLUE, height=0.6)
+        ax.text(max(level, level + v), i, f"  {v:+,.0f}".replace("-", "−"), va="center", fontsize=8, color=TEXT)
+        level += v
+    ax.barh(len(steps) + 1, level, color=TEXT_2, height=0.6)
+    ax.text(level, len(steps) + 1, f"  {level:,.0f}", va="center", fontsize=8, color=TEXT)
+    ax.set_yticks(range(len(steps) + 2), ["середній прогноз моделі"] + [s[0] for s in steps] + ["рекомендація"],
+                  fontsize=8)
+    ax.invert_yaxis()
+    ax.set_xlabel("одиниць за 4 тижні", color=TEXT_2)
+    ax.set_title(title, fontsize=11)
+    ax.grid(axis="y", visible=False)
+    plt.show()
+
+
+def simulation_costs(summary: pd.DataFrame, cost: str = "витрати, £", fill: str = "fill rate, %"):
+    """Малі мультиплікатори по сценаріях: середні витрати політик (найдешевша — синя), підпис — fill rate."""
+    scenarios = summary.index.get_level_values(0).unique()
+    ncols = 3
+    nrows = int(np.ceil(len(scenarios) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(16, 3.2 * nrows), sharex=True)
+    axes = np.atleast_1d(axes).ravel()
+    xmax = summary[cost].max() / 1e3 * 1.5
+    for ax, scenario in zip(axes, scenarios):
+        t = summary.loc[scenario].iloc[::-1]
+        best = t[cost].idxmin()
+        ax.barh(t.index, t[cost] / 1e3, color=[BLUE if p == best else NEUTRAL for p in t.index],
+                height=0.6, edgecolor="white", linewidth=2)
+        for i, (p, row) in enumerate(t.iterrows()):
+            ax.text(row[cost] / 1e3 + 0.5, i, f"£{row[cost] / 1e3:.1f} тис. · сервіс {row[fill]:.0f}%",
+                    va="center", fontsize=8, color=TEXT)
+        ax.set_xlim(0, xmax)
+        ax.set_title(scenario, fontsize=10)
+        ax.tick_params(axis="y", labelsize=8)
+        ax.grid(axis="y", visible=False)
+    for ax in axes[len(scenarios):]:
+        ax.axis("off")
+    for ax in axes[-ncols:]:
+        ax.set_xlabel("середні витрати за сезон, £ тис.", color=TEXT_2)
+    plt.tight_layout()
+    plt.show()
+
+
+def inventory_trace(traces: dict, demand: pd.Series, sku_idx: int, title: str):
+    """Один товар в одній траєкторії: попит (сірі стовпці), залишок двох політик, тижні з дефіцитом."""
+    colors = [ORANGE, BLUE]
+    fig, ax = plt.subplots(figsize=(11, 3.8))
+    weeks = next(iter(traces.values()))["weeks"]
+    ax.bar(weeks, demand.loc[weeks].values, width=5, color=NEUTRAL, label="попит за тиждень")
+    for (name, tr), color in zip(traces.items(), colors):
+        ax.plot(weeks, tr["on_hand"][:, sku_idx], color=color, lw=2, label=f"залишок: {name}")
+        out = tr["lost"][:, sku_idx] > 0
+        ax.scatter(weeks[out], np.zeros(out.sum()), color=color, marker="x", s=60, zorder=3, linewidths=2)
+    ax.set_ylabel("одиниць", color=TEXT_2)
+    ax.set_title(title + "  (× — тиждень з дефіцитом)", fontsize=11)
+    ax.legend(frameon=False, fontsize=9, loc="upper left")
+    plt.show()
