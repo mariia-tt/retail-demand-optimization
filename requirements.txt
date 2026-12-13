@@ -8,4 +8,5 @@ scipy==1.18.1
 openpyxl==3.1.5
 pyarrow==26.0.1
 pulp==2.9.0
+lightgbm==4.7.0
 ipykernel

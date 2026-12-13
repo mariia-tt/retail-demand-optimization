@@ -72,3 +72,25 @@ def features_leak_free(series: pd.Series, features: pd.DataFrame, origins: list,
         if not np.allclose(recomputed.values, features.iloc[o:o + h].values):
             return False
     return True
+
+
+def panel_metrics(preds: dict, panel: pd.DataFrame, origins: list, skus=None, h: int = H) -> dict:
+    """Метрики прогнозів по товарах, зібраних у словник {товар: прогнози підряд по фолдах}.
+
+    WAPE (тижні) — як у backtest_panel; WAPE (4 тижні) — на сумах за горизонт: саме сума йде в замовлення,
+    і для переривчастих товарів тижнева WAPE некоректна (нульовий прогноз дає рівно 100%)."""
+    skus = panel.columns if skus is None else skus
+    actual = np.stack([np.concatenate([panel[s].iloc[o:o + h].values for o in origins]) for s in skus])
+    pred = np.stack([preds[s] for s in skus])
+    error = actual - pred
+    sum_error = error.reshape(len(skus), len(origins), h).sum(axis=2)
+    return {
+        "WAPE (тижні), %": np.abs(error).sum() / actual.sum() * 100,
+        "WAPE (4 тижні), %": np.abs(sum_error).sum() / actual.sum() * 100,
+        "Bias, %": error.sum() / actual.sum() * 100,
+    }
+
+
+def panel_predictions(forecast_fn, panel: pd.DataFrame, origins: list, h: int = H) -> dict:
+    """Прогнози локальної моделі (окремо для кожного товару) у форматі {товар: прогнози підряд по фолдах}."""
+    return {sku: rolling_forecasts(forecast_fn, panel[sku], panel[sku], origins, h)[1] for sku in panel.columns}

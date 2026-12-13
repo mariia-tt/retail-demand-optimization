@@ -4,7 +4,7 @@ import pandas as pd
 from sklearn.linear_model import Ridge
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
-from .config import H, SEASON
+from .config import CROSTON_ALPHA, H, SEASON, TSB_BETA
 
 
 # --- наївні бенчмарки
@@ -41,3 +41,44 @@ def ridge_fourier(features: pd.DataFrame, alpha: float = 1.0, h: int = H):
         model = Ridge(alpha=alpha).fit((X_train - mean) / std, y_train)
         return model.predict((X_test - mean) / std)
     return forecast
+
+
+# --- переривчастий попит (багато тижнів без продажів)
+def croston(train: pd.Series, h: int = H, alpha: float = CROSTON_ALPHA, sba: bool = False):
+    """Croston: окремо згладжуємо розмір ненульового продажу z і інтервал між продажами p; прогноз = z / p.
+    sba=True — поправка Syntetos–Boylan (× (1 − α/2)): класичний Croston систематично завищує."""
+    y = train.values
+    nonzero = np.flatnonzero(y > 0)
+    if len(nonzero) == 0:
+        return np.zeros(h)
+    z, p = y[nonzero[0]], nonzero[0] + 1.0
+    gap = 1
+    for t in range(nonzero[0] + 1, len(y)):
+        if y[t] > 0:
+            z += alpha * (y[t] - z)
+            p += alpha * (gap - p)
+            gap = 1
+        else:
+            gap += 1
+    forecast = z / p * ((1 - alpha / 2) if sba else 1.0)
+    return np.repeat(forecast, h)
+
+
+def sba(train: pd.Series, h: int = H):
+    return croston(train, h, sba=True)
+
+
+def tsb(train: pd.Series, h: int = H, alpha: float = CROSTON_ALPHA, beta: float = TSB_BETA):
+    """Teunter–Syntetos–Babai: згладжуємо ймовірність продажу (щотижня) і розмір продажу (лише коли він був).
+    На відміну від Croston, прогноз падає, якщо товар давно не продавався (застарілий товар)."""
+    y = train.values
+    nonzero = np.flatnonzero(y > 0)
+    if len(nonzero) == 0:
+        return np.zeros(h)
+    prob, z = 1.0 / (nonzero[0] + 1), y[nonzero[0]]
+    for t in range(nonzero[0] + 1, len(y)):
+        sold = y[t] > 0
+        prob += beta * (sold - prob)
+        if sold:
+            z += alpha * (y[t] - z)
+    return np.repeat(prob * z, h)
